@@ -7,28 +7,31 @@ import time
 import urllib.parse
 import urllib.request
 
-# Автопоиск папки с mlp_ai_v4.py (для Pydroid 3)
-for root, dirs, files in os.walk("/storage/emulated/0"):
-    if "mlp_ai_v4.py" in files:
-        sys.path.insert(0, root)
-        os.chdir(root)
-        break
+# --- Универсальный поиск модулей (ПК + Android) ---
+current_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, current_dir)
+if os.path.exists("/storage/emulated/0"):
+    for root, _, files in os.walk("/storage/emulated/0"):
+        if any(f.startswith(("mlp_ai", "universal_mlp")) for f in files):
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            break
 
-from mlp_ai_v4 import UniversalMLP
+try:
+    from universal_mlp import UniversalMLP
+except ImportError:
+    from mlp_ai_v4 import UniversalMLP
 
-
+# --- Код самого генератора текста ---
 class CharEncoder:
     def __init__(self, text=""):
         if text:
             self.chars = sorted(list(set(text)))
         else:
-            base_chars = (
-                "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
-                "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
-                "0123456789 .,!?;:-()\"'\n"
-            )
+            base_chars = ("абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+                          "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+                          "0123456789 .,!?;:-()\"'\n")
             self.chars = sorted(list(set(base_chars)))
-
         self.char_to_int = {ch: i for i, ch in enumerate(self.chars)}
         self.int_to_char = {i: ch for i, ch in enumerate(self.chars)}
         self.vocab_size = len(self.chars)
@@ -43,7 +46,6 @@ class CharEncoder:
             vec.extend(one_hot)
         return vec
 
-
 class TextBrain:
     def __init__(self, seq_length=5):
         self.seq_length = seq_length
@@ -54,9 +56,7 @@ class TextBrain:
         print("Скачиваю статью...")
         try:
             safe_url = urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=")
-            req = urllib.request.Request(
-                safe_url, headers={"User-Agent": "Mozilla/5.0"}
-            )
+            req = urllib.request.Request(safe_url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=10) as response:
                 raw_html = response.read().decode("utf-8", errors="ignore")
 
@@ -69,11 +69,11 @@ class TextBrain:
                 p_text = re.sub(r"\s+", " ", p_text).strip()
                 if len(p_text) > 40:
                     clean_parts.append(p_text)
-
             return " ".join(clean_parts)
         except Exception as e:
             print(f"Ошибка загрузки: {e}")
             return ""
+
     def train(self, text, epochs=12, max_len=450):
         text = text[:max_len]
         self.encoder = CharEncoder(text)
@@ -81,18 +81,12 @@ class TextBrain:
         in_size = self.seq_length * vocab
 
         print(f"Словарь: {vocab} символов. Сеть: {in_size} -> 32 -> {vocab}")
-        self.ai = UniversalMLP(
-            layers=[in_size, 32, vocab],
-            activation="relu",
-            lr=0.02,
-            dropout=0.05,
-        )
+        self.ai = UniversalMLP(layers=[in_size, 32, vocab], activation="relu", lr=0.02, dropout=0.05)
 
         X, y = [], []
         for i in range(len(text) - self.seq_length):
             seq_in = text[i : i + self.seq_length]
             char_out = text[i + self.seq_length]
-
             X.append(self.encoder.encode_sequence(seq_in))
             out_idx = self.encoder.char_to_int[char_out]
             y.append(UniversalMLP.one_hot(out_idx, vocab))
@@ -117,10 +111,7 @@ class TextBrain:
     def generate(self, start_text, length=100, temperature=0.4):
         if not self.ai or not self.encoder:
             raise RuntimeError("Модель еще не обучена!")
-
-        filtered = "".join(
-            ch if ch in self.encoder.char_to_int else " " for ch in start_text
-        )
+        filtered = "".join(ch if ch in self.encoder.char_to_int else " " for ch in start_text)
         current_seq = filtered[-self.seq_length :].rjust(self.seq_length)
         generated = list(current_seq)
 
@@ -129,32 +120,18 @@ class TextBrain:
             logits = self.ai.forward(x_vec, training=False)[-1]
             next_idx = self._sample_with_temperature(logits, temperature)
             next_char = self.encoder.int_to_char[next_idx]
-
             generated.append(next_char)
             current_seq = current_seq[1:] + next_char
-
         return "".join(generated).strip()
-
 
 if __name__ == "__main__":
     brain = TextBrain(seq_length=5)
-
     url = "https://wikipedia.org"
     article = brain.download_text(url)
 
     if len(article) < 200:
-        article = (
-            "Нейронная сеть это математическая модель, построенная по принципу "
-            "организации биологических нейронных сетей. Искусственный нейрон "
-            "получает входные сигналы, умножает их на веса, суммирует и передает "
-            "результат через функцию активации. Обучение нейросети происходит "
-            "путем подстройки весов для уменьшения ошибки предсказания."
-        )
+        article = ("Нейронная сеть это математическая модель, построенная по принципу организации биологических нейронных сетей.")
 
     brain.train(article, epochs=12, max_len=450)
-
     print("\n--- Генерация (температура 0.3) ---")
     print(brain.generate("Нейронная", length=100, temperature=0.3))
-
-    print("\n--- Генерация (температура 0.7) ---")
-    print(brain.generate("Нейронная", length=100, temperature=0.7))
